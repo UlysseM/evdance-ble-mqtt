@@ -118,6 +118,64 @@ func prepareAdapter(ctx context.Context, adapter *bluetooth.Adapter) error {
 	return nil
 }
 
+// removeCachedDevice removes a device from BlueZ's cache (equivalent to `bluetoothctl remove <MAC>`).
+func removeCachedDevice(ctx context.Context, deviceAddr string) error {
+	if deviceAddr == "" {
+		return nil
+	}
+	rmCtx, cancel := context.WithTimeout(ctx, DefaultDisconnectWait)
+	defer cancel()
+
+	bus, err := dbus.SystemBus()
+	if err != nil {
+		return fmt.Errorf("connect system dbus: %w", err)
+	}
+	managed, err := getManagedObjects(rmCtx, bus)
+	if err != nil {
+		return err
+	}
+	devPath := resolveDevicePath(managed, deviceAddr)
+	if devPath == "" {
+		return nil
+	}
+	adapterPath := adapterPathFromDevice(devPath)
+	return bus.Object("org.bluez", adapterPath).CallWithContext(rmCtx, "org.bluez.Adapter1.RemoveDevice", 0, devPath).Err
+}
+
+// resetAdapter power-cycles the BlueZ adapter (equivalent to `bluetoothctl power off && sleep 1 && bluetoothctl power on`).
+func resetAdapter(ctx context.Context) error {
+	resetCtx, cancel := context.WithTimeout(ctx, DefaultConnectTimeout)
+	defer cancel()
+
+	bus, err := dbus.SystemBus()
+	if err != nil {
+		return fmt.Errorf("connect system dbus: %w", err)
+	}
+	adapterPath := findBlueZAdapterPath(resetCtx, bus)
+	adapterObj := bus.Object("org.bluez", adapterPath)
+
+	if err := adapterObj.CallWithContext(resetCtx, "org.freedesktop.DBus.Properties.Set", 0, "org.bluez.Adapter1", "Powered", dbus.MakeVariant(false)).Err; err != nil {
+		return fmt.Errorf("power off adapter %s: %w", adapterPath, err)
+	}
+
+	select {
+	case <-time.After(time.Second):
+	case <-resetCtx.Done():
+		return resetCtx.Err()
+	}
+
+	if err := adapterObj.CallWithContext(resetCtx, "org.freedesktop.DBus.Properties.Set", 0, "org.bluez.Adapter1", "Powered", dbus.MakeVariant(true)).Err; err != nil {
+		return fmt.Errorf("power on adapter %s: %w", adapterPath, err)
+	}
+
+	select {
+	case <-time.After(500 * time.Millisecond):
+	case <-resetCtx.Done():
+		return resetCtx.Err()
+	}
+	return nil
+}
+
 func connectDevice(ctx context.Context, adapter *bluetooth.Adapter, addr bluetooth.Address, timeout time.Duration) (bluetooth.Device, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

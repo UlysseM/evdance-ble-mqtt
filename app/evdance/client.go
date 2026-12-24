@@ -28,6 +28,8 @@ const (
 	DefaultMaxReconnectDelay = 30 * time.Second
 	DefaultConnectTimeout    = 15 * time.Second
 	DefaultDisconnectWait    = 3 * time.Second
+
+	adapterResetThreshold = 3
 )
 
 // Config configures a BLE Client connection to an EVDANCE charger.
@@ -62,6 +64,7 @@ type Client struct {
 	connected     bool
 	connectedName string
 	connectedAddr bluetooth.Address
+	lastSeenAddr  string
 	lastActivity  time.Time
 }
 
@@ -149,6 +152,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	c.lastSeenAddr = found.Address.String()
+	c.mu.Unlock()
 
 	c.logger.Debug("BLE device found; connecting", "name", found.LocalName(), "addr", found.Address.String(), "rssi", found.RSSI)
 	// Allow BlueZ a brief moment to settle after StopScan before LE Connect.
@@ -262,8 +268,11 @@ func (c *Client) handleNotifyChunk(buf []byte) {
 // RunWithReconnect maintains a persistent BLE connection until ctx is cancelled.
 // It monitors disconnect signals, adapter power-down/removal, and notification silence
 // (WatchdogTimeout), closing and re-establishing the connection with exponential backoff.
+// On connection aborts it clears the stale BlueZ device cache, and after repeated
+// consecutive connect failures it power-cycles the BLE adapter to recover stuck controllers.
 func (c *Client) RunWithReconnect(ctx context.Context) {
 	backoff := c.cfg.ReconnectDelay
+	consecutiveFailures := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -273,7 +282,29 @@ func (c *Client) RunWithReconnect(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			c.logger.Warn("BLE connect failed; retrying", "err", err, "retry_in", backoff)
+			consecutiveFailures++
+			c.logger.Warn("BLE connect failed; retrying", "err", err, "retry_in", backoff, "consecutive_failures", consecutiveFailures)
+
+			if isConnectAbortError(err) {
+				addr := c.targetAddr()
+				if addr != "" {
+					if rmErr := removeCachedDevice(ctx, addr); rmErr != nil {
+						c.logger.Debug("failed to remove cached BLE device", "addr", addr, "err", rmErr)
+					} else {
+						c.logger.Info("removed stale BlueZ device cache entry", "addr", addr)
+					}
+				}
+			}
+
+			if consecutiveFailures%adapterResetThreshold == 0 {
+				c.logger.Warn("power-cycling BLE adapter after repeated connect failures", "consecutive_failures", consecutiveFailures)
+				if resetErr := resetAdapter(ctx); resetErr != nil {
+					c.logger.Warn("BLE adapter power-cycle failed", "err", resetErr)
+				} else {
+					c.logger.Info("BLE adapter power-cycle complete")
+				}
+			}
+
 			select {
 			case <-time.After(backoff):
 				backoff = nextBackoff(backoff, c.cfg.ReconnectDelay, c.cfg.MaxReconnectDelay)
@@ -283,6 +314,7 @@ func (c *Client) RunWithReconnect(ctx context.Context) {
 			}
 		}
 
+		consecutiveFailures = 0
 		connStart := time.Now()
 		c.mu.RLock()
 		connName := c.connectedName
@@ -423,6 +455,28 @@ func (c *Client) writePacket(frame []byte) error {
 	}
 	c.logger.Debug("BLE TX", "frame", hex.EncodeToString(frame))
 	return nil
+}
+
+func (c *Client) targetAddr() string {
+	c.mu.RLock()
+	addr := c.lastSeenAddr
+	c.mu.RUnlock()
+	if addr != "" {
+		return addr
+	}
+	return c.cfg.DeviceAddr
+}
+
+func isConnectAbortError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "le-connection-abort-by-local") ||
+		strings.Contains(msg, "br-connection-aborted-by-local") ||
+		strings.Contains(msg, "br-connection-create-socket") ||
+		strings.Contains(msg, "DoesNotExist") ||
+		strings.Contains(msg, `Method "Get"`)
 }
 
 func isLinkLostWriteError(err error) bool {

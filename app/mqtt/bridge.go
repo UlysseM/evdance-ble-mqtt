@@ -428,12 +428,13 @@ func (b *Bridge) PublishState(ctx context.Context, pub Publisher, s evdance.Char
 
 	var errs []error
 
+	prevBLEConnected, hadBLEConnected := b.lastPublishedValue(b.topics.BLEConnected)
 	if changed, err := b.publishTextIfChanged(pubCtx, pub, b.topics.BLEConnected, strconv.FormatBool(s.Connected)); err != nil {
 		errs = append(errs, err)
 	} else if changed {
 		if s.Connected {
 			b.logger.Info("BLE connection established")
-		} else {
+		} else if hadBLEConnected && prevBLEConnected == "true" {
 			b.logger.Warn("BLE connection dropped")
 		}
 	}
@@ -494,6 +495,13 @@ func (b *Bridge) resetLastPublished() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	clear(b.lastPublished)
+}
+
+func (b *Bridge) lastPublishedValue(topic string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	val, ok := b.lastPublished[topic]
+	return val, ok
 }
 
 func (b *Bridge) publishTextIfChanged(ctx context.Context, pub Publisher, topic, value string) (bool, error) {

@@ -99,6 +99,8 @@ services:
     container_name: evdance-ble-mqtt
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - apparmor:unconfined
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -138,6 +140,7 @@ docker run -d \
   --name evdance-ble-mqtt \
   --restart unless-stopped \
   --network host \
+  --security-opt apparmor=unconfined \
   --cap-add NET_ADMIN \
   --cap-add NET_RAW \
   -v "$(pwd)/config.yaml:/config:ro" \
@@ -147,8 +150,8 @@ docker run -d \
 
 Append `-verbose` at the end of the `docker run` command if you want detailed BLE packet logs.
 
-> **Why `--network host` and `/var/run/dbus:/var/run/dbus`?**
-> `tinygo.org/x/bluetooth` on Linux communicates with the host's BlueZ daemon over the system D-Bus socket (`/var/run/dbus/system_bus_socket`). Mounting `/var/run/dbus` and using host networking gives the container access to the host BlueZ stack and local MQTT broker addresses (such as `localhost` or LAN IPs).
+> **Why `--network host`, `apparmor:unconfined`, and `/var/run/dbus:/var/run/dbus`?**
+> `tinygo.org/x/bluetooth` on Linux communicates with the host's BlueZ daemon over the system D-Bus socket (`/var/run/dbus/system_bus_socket`). Mounting `/var/run/dbus` and using host networking gives the container access to the host BlueZ stack and local MQTT broker addresses (such as `localhost` or LAN IPs), while `apparmor:unconfined` prevents Docker's default AppArmor profile on Ubuntu/Debian from blocking D-Bus calls to the host `dbus-daemon`.
 
 ## MQTT Topics
 
@@ -199,5 +202,5 @@ CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o evdance-ble-mqtt
 ## BLE Troubleshooting
 
 - **Scan returns 0 devices or hangs**: Verify `bluetoothctl show` shows `Powered: yes` and `bluetoothctl --timeout 5 scan on` detects devices on the host.
-- **Stale BlueZ cache / connection errors**: Run `bluetoothctl disconnect <MAC>` or `bluetoothctl remove <MAC>` on the host and restart the container.
-- **D-Bus permission denied in Docker**: Ensure `/var/run/dbus` is mounted and `NET_ADMIN` / `NET_RAW` capabilities are granted (or test briefly with `privileged: true` to confirm AppArmor/SELinux policy on your host).
+- **Stale BlueZ cache / `le-connection-abort-by-local`**: `evdance-ble-mqtt` automatically removes the stale BlueZ cache entry on connect aborts and power-cycles the BLE adapter after 3 consecutive connect failures. You can also trigger this manually on the host with `bluetoothctl remove <MAC>` or `bluetoothctl power off && sleep 1 && bluetoothctl power on`.
+- **D-Bus AppArmor / permission denied in Docker**: Ensure `/var/run/dbus` is mounted, `security_opt: [apparmor:unconfined]` is set, and `NET_ADMIN` / `NET_RAW` capabilities are granted.

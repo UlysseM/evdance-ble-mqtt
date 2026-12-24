@@ -18,6 +18,10 @@ func prepareAdapter(_ context.Context, adapter *bluetooth.Adapter) error {
 	return nil
 }
 
+func removeCachedDevice(_ context.Context, _ string) error { return nil }
+
+func resetAdapter(_ context.Context) error { return nil }
+
 func connectDevice(_ context.Context, adapter *bluetooth.Adapter, addr bluetooth.Address, timeout time.Duration) (bluetooth.Device, error) {
 	device, err := adapter.Connect(addr, bluetooth.ConnectionParams{
 		ConnectionTimeout: bluetooth.NewDuration(timeout),

@@ -347,6 +347,19 @@ func TestBackoffAndWriteErrors(t *testing.T) {
 	if isLinkLostWriteError(errors.New("org.bluez.Error.InProgress")) {
 		t.Error("isLinkLostWriteError(InProgress) = true, want false")
 	}
+
+	for _, errMsg := range []string{
+		"connect to AA:BB:CC:DD:EE:FF: le-connection-abort-by-local",
+		`Method "Get" with signature "ss" on interface "org.freedesktop.DBus.Properties" doesn't exist`,
+		"org.bluez.Error.DoesNotExist",
+	} {
+		if !isConnectAbortError(errors.New(errMsg)) {
+			t.Errorf("isConnectAbortError(%q) = false, want true", errMsg)
+		}
+	}
+	if isConnectAbortError(errors.New("timed out waiting for device")) {
+		t.Error("isConnectAbortError(timeout) = true, want false")
+	}
 }
 
 func TestApplyDP(t *testing.T) {
