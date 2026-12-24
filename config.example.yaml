@@ -1,0 +1,14 @@
+charger:
+  device_id: EVDANCE0000000000000
+  addr: AA:BB:CC:DD:EE:FF # optional BLE MAC address fallback
+  # user_id: "" # optional user identifier for the 0x0D auth handshake
+  # scan_timeout_sec: 15 # optional BLE scan timeout in seconds
+mqtt:
+  base_topic: evdance2mqtt
+  server: mqtt://192.168.1.10:1883
+  client_id: evdance-mqtt
+  user: evdance
+  password: some-password
+homeassistant:
+  enabled: true
+  discovery_prefix: homeassistant # optional

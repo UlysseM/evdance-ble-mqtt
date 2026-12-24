@@ -1,0 +1,6 @@
+# Compiled binary
+evdance-ble-mqtt
+
+# Local configuration containing credentials / device identifiers
+*.yaml
+!config.example.yaml
