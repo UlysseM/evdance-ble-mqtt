@@ -57,7 +57,7 @@ type Client struct {
 	acc                FrameAccumulator
 	writeMu            sync.Mutex
 	stopNotify         func()
-	disconnectCh       chan struct{}
+	disconnectCh       chan string
 
 	mu            sync.RWMutex
 	state         ChargerState
@@ -93,7 +93,7 @@ func NewClient(cfg Config) *Client {
 		cfg:          cfg,
 		logger:       logger,
 		adapter:      bluetooth.DefaultAdapter,
-		disconnectCh: make(chan struct{}, 1),
+		disconnectCh: make(chan string, 1),
 	}
 }
 
@@ -111,9 +111,9 @@ func (c *Client) LastActivity() time.Time {
 	return c.lastActivity
 }
 
-func (c *Client) signalDisconnect() {
+func (c *Client) signalDisconnect(reason string) {
 	select {
-	case c.disconnectCh <- struct{}{}:
+	case c.disconnectCh <- reason:
 	default:
 	}
 }
@@ -143,7 +143,7 @@ func (c *Client) Connect(ctx context.Context) error {
 			match := c.connected && strings.EqualFold(device.Address.String(), c.connectedAddr.String())
 			c.mu.RUnlock()
 			if match {
-				c.signalDisconnect()
+				c.signalDisconnect("adapter_connect_handler")
 			}
 		})
 	})
@@ -331,9 +331,9 @@ func (c *Client) RunWithReconnect(ctx context.Context) {
 				ticker.Stop()
 				_ = c.Disconnect()
 				return
-			case <-c.disconnectCh:
+			case reason := <-c.disconnectCh:
 				backoff = updateReconnectBackoff(connStart, backoff, c.cfg.ReconnectDelay, c.cfg.MaxReconnectDelay)
-				c.logger.Warn("BLE connection lost; reconnecting", "retry_in", backoff)
+				c.logger.Warn("BLE connection lost; reconnecting", "reason", reason, "retry_in", backoff)
 				reconnecting = true
 			case <-ticker.C:
 				since := time.Since(c.LastActivity())
@@ -449,7 +449,7 @@ func (c *Client) writePacket(frame []byte) error {
 	c.writeMu.Unlock()
 	if err != nil {
 		if isLinkLostWriteError(err) {
-			c.signalDisconnect()
+			c.signalDisconnect("write_error: " + err.Error())
 		}
 		return err
 	}
@@ -651,7 +651,7 @@ func (c *Client) applyStateUpdate(fn func(*ChargerState) (bool, error)) error {
 func (c *Client) handleFrame(raw []byte) {
 	msg, err := DecodeFrame(raw)
 	if err != nil {
-		c.logger.Debug("BLE frame decode error", "err", err, "raw", hex.EncodeToString(raw))
+		c.logger.Warn("BLE frame decode error", "err", err, "raw", hex.EncodeToString(raw))
 		return
 	}
 
@@ -663,7 +663,7 @@ func (c *Client) handleFrame(raw []byte) {
 		c.logger.Debug("RX AuthReq (0x0E); sending 0x0D auth response", "payload", hex.EncodeToString(msg.Payload), "name", name)
 		resp := BuildAuthResponse(name, c.cfg.UserID)
 		if err := c.writePacket(resp); err != nil {
-			c.logger.Debug("failed to send 0x0D auth response", "err", err)
+			c.logger.Warn("failed to send 0x0D auth response", "err", err)
 		}
 
 	case MsgTypeAuthResult:
@@ -673,7 +673,7 @@ func (c *Client) handleFrame(raw []byte) {
 	case MsgTypeConnectStatus:
 		c.logger.Debug("RX ConnectStatus (0x02); sending ACK", "payload", hex.EncodeToString(msg.Payload))
 		if err := c.writePacket(BuildACK(MsgTypeConnectStatus)); err != nil {
-			c.logger.Debug("failed to send 0x02 ACK", "err", err)
+			c.logger.Warn("failed to send 0x02 ACK", "err", err)
 		}
 
 	case MsgTypePropertyJSON1, MsgTypePropertyJSON2:
@@ -687,20 +687,20 @@ func (c *Client) handleFrame(raw []byte) {
 		if err := c.applyStateUpdate(func(s *ChargerState) (bool, error) {
 			return s.ApplyPropertyJSON(jsonPayload)
 		}); err != nil {
-			c.logger.Debug("PropertyJSON parse error", "err", err)
+			c.logger.Warn("PropertyJSON parse error", "err", err)
 		}
 
 	case MsgTypeDPReport:
 		dp, err := DecodeDP(msg.Payload)
 		if err != nil {
-			c.logger.Debug("DP decode error", "err", err, "payload", hex.EncodeToString(msg.Payload))
+			c.logger.Warn("DP decode error", "err", err, "payload", hex.EncodeToString(msg.Payload))
 			return
 		}
 		c.logger.Debug("RX DP (0x07)", "key", fmt.Sprintf("0x%04X", dp.Key), "val", hex.EncodeToString(dp.Value))
 		if err := c.applyStateUpdate(func(s *ChargerState) (bool, error) {
 			return s.ApplyDP(dp)
 		}); err != nil {
-			c.logger.Debug("DP apply error", "err", err)
+			c.logger.Warn("DP apply error", "err", err)
 		}
 
 	case MsgTypeDeviceInfoJSON:

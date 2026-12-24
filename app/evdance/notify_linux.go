@@ -276,7 +276,7 @@ func startNotifications(
 	deviceAddr string,
 	notifyChar bluetooth.DeviceCharacteristic,
 	onData func([]byte),
-	onDisconnect func(),
+	onDisconnect func(reason string),
 ) (func(), error) {
 	setupCtx, cancel := context.WithTimeout(ctx, DefaultConnectTimeout)
 	defer cancel()
@@ -389,7 +389,7 @@ func startNotifications(
 			case sig, ok := <-sigCh:
 				if !ok || sig == nil {
 					if onDisconnect != nil {
-						onDisconnect()
+						onDisconnect("dbus_signal_closed")
 					}
 					return
 				}
@@ -400,7 +400,7 @@ func startNotifications(
 						if removedPath, ok := sig.Body[0].(dbus.ObjectPath); ok {
 							if removedPath == charPath || removedPath == devicePath || removedPath == adapterPath {
 								if onDisconnect != nil {
-									onDisconnect()
+									onDisconnect("interfaces_removed:" + string(removedPath))
 								}
 							}
 						}
@@ -431,13 +431,13 @@ func startNotifications(
 					case sig.Path == devicePath && iface == "org.bluez.Device1":
 						if connVar, ok := changes["Connected"]; ok {
 							if conn, ok := connVar.Value().(bool); ok && !conn && onDisconnect != nil {
-								onDisconnect()
+								onDisconnect("device_disconnected")
 							}
 						}
 					case sig.Path == adapterPath && iface == "org.bluez.Adapter1":
 						if powVar, ok := changes["Powered"]; ok {
 							if pow, ok := powVar.Value().(bool); ok && !pow && onDisconnect != nil {
-								onDisconnect()
+								onDisconnect("adapter_powered_off")
 							}
 						}
 					}

@@ -55,12 +55,17 @@ func TestFrameRoundTripWithEscaping(t *testing.T) {
 		t.Fatalf("DP mismatch: got %+v", parsedDP)
 	}
 
-	// Length mismatch in frame header must be rejected even with a valid CRC.
-	badInner := []byte{MsgTypeACK, 0x00, 0x05, 0x00, MsgTypeAuthReq, 0x00}
-	badRaw := append([]byte{FrameDelimiter}, Escape(append(badInner, CRC8ITU(badInner)))...)
-	badRaw = append(badRaw, FrameDelimiter)
-	if _, err := DecodeFrame(badRaw); err == nil {
-		t.Fatal("expected DecodeFrame error on header length mismatch, got nil")
+	// CRC-valid frames whose header bytes body[1:3] differ from len(body)-3 must still
+	// decode cleanly (matches libapp.so, which validates delimiters + CRC-8/ITU only).
+	altHdrInner := []byte{MsgTypePropertyJSON1, 0x00, 0x02, 0x6C, '{', '}'}
+	altHdrRaw := append([]byte{FrameDelimiter}, Escape(append(altHdrInner, CRC8ITU(altHdrInner)))...)
+	altHdrRaw = append(altHdrRaw, FrameDelimiter)
+	altDecoded, err := DecodeFrame(altHdrRaw)
+	if err != nil {
+		t.Fatalf("DecodeFrame rejected CRC-valid frame with non-standard header length: %v", err)
+	}
+	if altDecoded.MsgType != MsgTypePropertyJSON1 || altDecoded.SubType != 0x6C || string(altDecoded.Payload) != "{}" {
+		t.Fatalf("unexpected decode for alt header frame: %+v", altDecoded)
 	}
 }
 

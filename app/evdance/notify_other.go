@@ -39,7 +39,7 @@ func startNotifications(
 	_ string,
 	notifyChar bluetooth.DeviceCharacteristic,
 	onData func([]byte),
-	_ func(),
+	_ func(reason string),
 ) (func(), error) {
 	var stopped atomic.Bool
 	if err := notifyChar.EnableNotifications(func(buf []byte) {

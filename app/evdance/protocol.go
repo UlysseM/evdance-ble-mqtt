@@ -129,7 +129,10 @@ func EncodeFrame(msg ProtocolMessage) []byte {
 	return frame
 }
 
-// DecodeFrame validates delimiters, unescapes, verifies CRC-8/ITU and declared length, and parses ProtocolMessage.
+// DecodeFrame validates delimiters, unescapes, verifies CRC-8/ITU, and parses ProtocolMessage.
+// Note: body[1:3] is intentionally not enforced against len(body)-3 because the charger firmware
+// does not always populate body[1:3] as big-endian len(body)-3 (the official app's parser in
+// libapp.so likewise relies solely on 0x7E delimiters and CRC-8/ITU).
 func DecodeFrame(raw []byte) (ProtocolMessage, error) {
 	if len(raw) < 2 || raw[0] != FrameDelimiter || raw[len(raw)-1] != FrameDelimiter {
 		return ProtocolMessage{}, errors.New("invalid frame delimiters")
@@ -146,10 +149,6 @@ func DecodeFrame(raw []byte) (ProtocolMessage, error) {
 	actualCRC := CRC8ITU(body)
 	if expectedCRC != actualCRC {
 		return ProtocolMessage{}, fmt.Errorf("CRC mismatch: got 0x%02X, want 0x%02X", actualCRC, expectedCRC)
-	}
-	declaredLen := int(binary.BigEndian.Uint16(body[1:3]))
-	if declaredLen != len(body)-3 {
-		return ProtocolMessage{}, fmt.Errorf("length mismatch: header=%d actual=%d", declaredLen, len(body)-3)
 	}
 	return ProtocolMessage{
 		MsgType: body[0],
