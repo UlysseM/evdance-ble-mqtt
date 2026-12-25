@@ -1,28 +1,94 @@
 name: Dependabot Auto-Merge
 
-on: pull_request_target
-
-permissions: {}
+on:
+  workflow_run:
+    workflows: ["CI & Docker Publish"]
+    types: [completed]
 
 jobs:
-  dependabot:
+  automerge:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-
-      - name: Approve and enable auto-merge for patch and minor updates
-        if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+      - name: Approve and squash-merge minor/patch Dependabot PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          gh pr review --approve "$PR_URL"
-          gh pr merge --auto --squash "$PR_URL"
+          set -euo pipefail
+
+          PR_NUMBER=$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f "head=${REPO%%/*}:${HEAD_BRANCH}" --jq '.[0].number // empty')
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "No open PR found for branch ${HEAD_BRANCH}; skipping."
+            exit 0
+          fi
+
+          PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+
+          export PR_JSON
+          if ! python3 - <<'PY'
+          import json, os, re, sys
+
+          pr = json.loads(os.environ["PR_JSON"])
+          head_sha = os.environ["HEAD_SHA"]
+
+          if pr.get("user", {}).get("login") != "dependabot[bot]":
+              print(f"Skipping: PR author is {pr.get('user', {}).get('login')!r}, not dependabot[bot].")
+              sys.exit(1)
+          if pr.get("draft"):
+              print("Skipping: PR is a draft.")
+              sys.exit(1)
+          if pr.get("base", {}).get("ref") != "main":
+              print(f"Skipping: PR targets {pr.get('base', {}).get('ref')!r}, not 'main'.")
+              sys.exit(1)
+          if pr.get("head", {}).get("sha") != head_sha:
+              print("Skipping: PR head SHA moved since CI ran.")
+              sys.exit(1)
+
+          title = pr.get("title") or ""
+          body = pr.get("body") or ""
+
+          # Single-dependency PRs always have "from <old> to <new>" in the title.
+          # Grouped PRs list updated packages in a Markdown table (or top-level bullets before <details>).
+          pairs = []
+          from_to = re.compile(r"\bfrom\s+v?(\d+)(?:[.\-][^\s,)]*)?\s+to\s+v?(\d+)(?:[.\-][^\s,)]*)?")
+          for m in from_to.finditer(title):
+              pairs.append((int(m.group(1)), int(m.group(2))))
+
+          if not pairs:
+              summary_body = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
+              for m in re.finditer(r"\|[^|\n]+\|\s*`?v?(\d+)(?:[.\-][^\s`|]*)?`?\s*\|\s*`?v?(\d+)(?:[.\-][^\s`|]*)?`?\s*\|", summary_body):
+                  pairs.append((int(m.group(1)), int(m.group(2))))
+              if not pairs:
+                  for m in from_to.finditer(summary_body):
+                      pairs.append((int(m.group(1)), int(m.group(2))))
+
+          if not pairs:
+              print(f"Skipping: could not determine version bump from PR title {title!r}.")
+              sys.exit(1)
+
+          for old_maj, new_maj in pairs:
+              if old_maj != new_maj:
+                  print(f"Skipping: major version bump detected ({old_maj} -> {new_maj}) in {title!r}.")
+                  sys.exit(1)
+
+          print(f"Approved for auto-merge: minor/patch update(s) {pairs} in {title!r}.")
+          PY
+          then
+            exit 0
+          fi
+
+          gh pr review --repo "${REPO}" "${PR_NUMBER}" --approve
+          gh pr merge --repo "${REPO}" "${PR_NUMBER}" --squash --delete-branch --match-head-commit "${HEAD_SHA}"
+          # Merges performed by GITHUB_TOKEN do not trigger `on: push`, so dispatch CI to publish the updated GHCR image.
+          gh workflow run ci.yml --repo "${REPO}" --ref main
