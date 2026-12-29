@@ -1,3 +1,5 @@
+Archiving this, as I'm maintaining the other repo https://github.com/UlysseM/harvestthermal-ha, which has the same behavior, but integrates directly into home assistant.
+
 # evdance-ble-mqtt
 
 A Go BLE-to-MQTT bridge (with Home Assistant auto-discovery) for EVDANCE EV chargers (`com.yccteam.evdance`).
